@@ -1,6 +1,11 @@
 # Changelog
 
-## 1.0.0 — 2026-12-24
+## 1.0.1 — 2026-12-23
+
+- The author's name now reads Mohammed Mohsen everywhere
+- About window: "Built on Yaru" credit, and the additional license terms and Yaru notes under Legal
+
+## 1.0.0 — 2026-12-23
 
 First public release.
 

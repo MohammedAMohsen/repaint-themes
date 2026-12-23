@@ -25,7 +25,7 @@ Upstream-Name: Repaint
 Source: https://github.com/MohammedAMohsen/repaint-themes
 
 Files: *
-Copyright: 2026 Mohammed Alaa Aldeen Mohsen
+Copyright: 2026 Mohammed Mohsen
 License: GPL-3.0-or-later
  With additional terms under section 7 of the GPL, see /usr/share/doc/repaint/NOTICE.
  On Debian and Ubuntu systems, the full text of the GNU General Public License
@@ -44,7 +44,7 @@ Architecture: all
 Installed-Size: $SIZE
 Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1 (>= 1.5), libglib2.0-bin, yaru-theme-gtk, yaru-theme-gnome-shell, yaru-theme-icon
 Recommends: python3-pil, gtk-update-icon-cache, gnome-shell-extension-user-theme | gnome-shell-extensions
-Maintainer: Mohammed Alaa Aldeen Mohsen <dev.albasha@gmail.com>
+Maintainer: Mohammed Mohsen <dev.albasha@gmail.com>
 Homepage: https://github.com/MohammedAMohsen/repaint-themes
 Description: Color themes for Ubuntu, dark and light
  Repaint recolors the whole Ubuntu desktop in one click: system menus,

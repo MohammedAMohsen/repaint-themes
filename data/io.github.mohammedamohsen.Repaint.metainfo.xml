@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Copyright 2026 Mohammed Alaa Aldeen Mohsen -->
+<!-- Copyright 2026 Mohammed Mohsen -->
 <component type="desktop-application">
   <id>io.github.mohammedamohsen.Repaint</id>
   <metadata_license>CC0-1.0</metadata_license>
@@ -7,7 +7,7 @@
   <name>Repaint</name>
   <summary>Color themes for Ubuntu, dark and light</summary>
   <developer id="io.github.mohammedamohsen">
-    <name>Mohammed Alaa Aldeen Mohsen</name>
+    <name>Mohammed Mohsen</name>
   </developer>
   <description>
     <p>
@@ -56,7 +56,12 @@
     <control>keyboard</control>
   </supports>
   <releases>
-    <release version="1.0.0" date="2026-12-24">
+    <release version="1.0.1" date="2026-12-23">
+      <description>
+        <p>The author's name reads Mohammed Mohsen; the About window shows the credits and license terms.</p>
+      </description>
+    </release>
+    <release version="1.0.0" date="2026-12-23">
       <description>
         <p>First public release.</p>
       </description>

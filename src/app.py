@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # app.py — Repaint: pick, preview and apply a color theme for Ubuntu. GTK4 + libadwaita.
 # The app only previews; applying is done by the repaint command (bin/repaint).
-# Copyright (C) 2026 Mohammed Alaa Aldeen Mohsen · GPL-3.0-or-later with attribution terms (see LICENSE and NOTICE)
+# Copyright (C) 2026 Mohammed Mohsen · GPL-3.0-or-later with attribution terms (see LICENSE and NOTICE)
 # https://github.com/MohammedAMohsen/repaint-themes
 import json, os, shutil, sys, threading, traceback
 
@@ -35,7 +35,7 @@ CSS = '''
 .look-option { padding: 6px; border-radius: 12px; }
 .look-option:checked { background-color: alpha(@accent_bg_color, 0.16); }
 '''
-VERSION = '1.0.0'
+VERSION = '1.0.1'
 
 
 def _find_tool():
@@ -1402,10 +1402,13 @@ class App(Adw.Application):
 
     def _about(self, *_a):
         about = Adw.AboutDialog(application_name=_('app_name'), application_icon=APP_ID, version=VERSION,
-                                developer_name='Mohammed Alaa Aldeen Mohsen', comments=_('about_comment'),
+                                developer_name='Mohammed Mohsen', comments=_('about_comment'),
                                 website=REPO, issue_url=REPO + '/issues', license_type=Gtk.License.GPL_3_0,
-                                copyright='© 2026 Mohammed Alaa Aldeen Mohsen', developers=['Mohammed Alaa Aldeen Mohsen'])
+                                copyright='© 2026 Mohammed Mohsen', developers=['Mohammed Mohsen'])
         about.add_link(_('about_star'), REPO)
+        about.add_acknowledgement_section(_('about_built_on'), ['Yaru https://github.com/ubuntu/yaru'])
+        about.add_legal_section(_('about_terms'), None, Gtk.License.CUSTOM, _('about_terms_text'))
+        about.add_legal_section('Yaru', None, Gtk.License.CUSTOM, _('about_yaru_text'))
         about.present(self.win)
 
 

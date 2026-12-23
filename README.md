@@ -56,11 +56,11 @@ Repaint recolors your whole Ubuntu desktop in one click — the system menus, yo
 
 ### Option 1 — Debian package (recommended)
 
-1. Download `repaint_1.0.0_all.deb` from the [latest release](https://github.com/MohammedAMohsen/repaint-themes/releases/latest).
+1. Download the `.deb` file (for example `repaint_1.0.1_all.deb`) from the [latest release](https://github.com/MohammedAMohsen/repaint-themes/releases/latest).
 2. Double-click it to install with App Center, or run:
 
 ```bash
-sudo apt install ./repaint_1.0.0_all.deb
+sudo apt install ./repaint_*_all.deb
 ```
 
 ### Option 2 — from source, no root needed
@@ -128,4 +128,13 @@ If Repaint makes your desktop nicer, please **⭐ star this repository** — it 
 
 Repaint is free software under the [GNU General Public License v3.0 or later](LICENSE), with the additional attribution terms in [NOTICE](NOTICE).
 
-© 2026 [Mohammed Alaa Aldeen Mohsen](https://github.com/MohammedAMohsen)
+<p align="center">
+  <a href="https://github.com/MohammedAMohsen">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/signature-dark.png">
+      <img src="docs/signature-light.png" alt="Mohammed Mohsen" width="240">
+    </picture>
+  </a>
+  <br>
+  <sub>© 2026 Mohammed Mohsen</sub>
+</p>

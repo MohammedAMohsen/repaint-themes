@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Repaint — color themes for Ubuntu, built on Ubuntu's own Yaru theme.
 # https://github.com/MohammedAMohsen/repaint-themes
-# Copyright (C) 2026 Mohammed Alaa Aldeen Mohsen. GPL-3.0-or-later with attribution terms (see LICENSE and NOTICE).
+# Copyright (C) 2026 Mohammed Mohsen. GPL-3.0-or-later with attribution terms (see LICENSE and NOTICE).
 # Reads system theme files only; writes only inside your home folder.
 #
 # repaint                      open the app
@@ -15,7 +15,7 @@
 import colorsys, configparser, hashlib, json, math, os, re, shutil, subprocess, sys, time
 
 TOOL_VERSION = 7  # format of the built themes
-TOOL_RELEASE = '1.0.0'
+TOOL_RELEASE = '1.0.1'
 LIGHT_BUILD = 8  # light styles built since 7.2 (white surfaces follow the theme): older light builds are rebuilt once
 COMPATIBLE = (5, 6, 7)
 NAME = 'repaint'
