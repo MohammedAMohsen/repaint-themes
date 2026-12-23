@@ -56,10 +56,11 @@ Repaint recolors your whole Ubuntu desktop in one click — the system menus, yo
 
 ### Option 1 — Debian package (recommended)
 
-1. Download the `.deb` file (for example `repaint_1.0.1_all.deb`) from the [latest release](https://github.com/MohammedAMohsen/repaint-themes/releases/latest).
-2. Double-click it to install with App Center, or run:
+1. Download the `.deb` file (for example `repaint_1.0.1_all.deb`) from the **Assets** of the [latest release](https://github.com/MohammedAMohsen/repaint-themes/releases/latest).
+2. Double-click it to install with App Center, or run these in a terminal, from the folder you downloaded it to:
 
 ```bash
+cd ~/Downloads
 sudo apt install ./repaint_*_all.deb
 ```
 
