@@ -1,0 +1,1473 @@
+#!/usr/bin/env python3
+# Repaint — color themes for Ubuntu, built on Ubuntu's own Yaru theme.
+# https://github.com/MohammedAMohsen/repaint-themes
+# Copyright (C) 2026 Mohammed Alaa Aldeen Mohsen. GPL-3.0-or-later with attribution terms (see LICENSE and NOTICE).
+# Reads system theme files only; writes only inside your home folder.
+#
+# repaint                      open the app
+# repaint apply '<json>'       apply a theme (the app builds the JSON)
+# repaint sync | toggle        follow / switch the dark and light style
+# repaint status | doctor      what is applied, and a full check
+# repaint service on|off       follow the dark/light style automatically
+# repaint wallpaper-service on|off   rebuild the wallpaper theme when the picture changes
+# repaint wallpaper [--auto] | refresh | restart-files [--force] | daemon
+# repaint undo                 remove everything Repaint added and bring back Ubuntu's own look
+import colorsys, configparser, hashlib, json, math, os, re, shutil, subprocess, sys, time
+
+TOOL_VERSION = 7  # format of the built themes
+TOOL_RELEASE = '1.0.0'
+LIGHT_BUILD = 8  # light styles built since 7.2 (white surfaces follow the theme): older light builds are rebuilt once
+COMPATIBLE = (5, 6, 7)
+NAME = 'repaint'
+HOME = os.path.expanduser('~')
+SELF = os.path.realpath(__file__)
+
+def _xdg(var, default):
+    return os.path.join(os.environ.get(var) or os.path.join(HOME, default), NAME)
+
+THEMES = os.path.join(HOME, '.themes')
+ICONS = os.path.join(HOME, '.local/share/icons')
+STATE = _xdg('XDG_STATE_HOME', '.local/state')
+CACHE = _xdg('XDG_CACHE_HOME', '.cache')
+SLOTS = os.path.join(STATE, 'slots.json')
+FLAGS = os.path.join(STATE, 'daemon.json')
+GT_BACKUP = os.path.join(STATE, 'gnome-terminal.json')  # the GNOME Terminal colors before Repaint, put back by undo
+PALETTES = os.path.join(HOME, '.local/share/org.gnome.Ptyxis/palettes')
+SHELL_DARK = '/usr/share/gnome-shell/theme/Yaru-dark/gnome-shell.css'
+SHELL_LIGHT = '/usr/share/gnome-shell/theme/Yaru/gnome-shell.css'
+GTK_SRC = {'dark': '/usr/share/themes/Yaru-blue-dark', 'light': '/usr/share/themes/Yaru-blue'}
+ICON_SRC = [('/usr/share/icons/Yaru-sage', (0x7c, 0x8c, 0x7f)), ('/usr/share/icons/Yaru-sage-dark', (0x98, 0xac, 0x9a))]
+
+def _find_app_dir():
+    """The app's files: <prefix>/share/repaint when installed, src/ when run from the source folder."""
+    base = os.path.dirname(os.path.dirname(SELF))
+    for d in (os.path.join(base, 'share', NAME), os.path.join(base, 'src')):
+        if os.path.isfile(os.path.join(d, 'engine.py')):
+            return d
+    return os.path.join(base, 'share', NAME)
+
+APP_DIR = _find_app_dir()
+UT = 'org.gnome.shell.extensions.user-theme'
+UT_EXT = 'user-theme@gnome-shell-extensions.gcampax.github.com'
+UNIT_NAME = NAME + '.service'
+DARK, LIGHT, ACCENT = 'Repaint-Dark', 'Repaint-Light', 'Repaint-Accent'  # folders of the built themes
+# names used before the project became Repaint (it was "Ubuntu Themes", tool "ubuntu-theme")
+LEGACY_UNITS = ('ubuntu-theme.service', 'ubuntu-theme-sync.service', 'ubuntu-theme-wallpaper.service')
+LEGACY_PREFIXES = ((THEMES, 'Custom-Dark'), (THEMES, 'Custom-Light'), (ICONS, 'Custom-Accent'), (THEMES, '.Custom-'), (ICONS, '.Custom-'))
+OLD_STATE = os.path.join(HOME, '.local/share/ubuntu-theme')
+KEEP = 3  # built themes kept for instant switching back
+
+
+def _lang():
+    for var in ('REPAINT_LANG', 'LANGUAGE', 'LC_ALL', 'LC_MESSAGES', 'LANG'):
+        v = os.environ.get(var)
+        if v:
+            return 'ar' if v.split(':')[0].startswith('ar') else 'en'
+    return 'en'
+
+AR = _lang() == 'ar'
+
+def T(en, ar):
+    """Messages follow the system language: Arabic or English."""
+    return ar if AR else en
+
+
+# ---------- color math (OKLab), same formulas as the web page ----------
+def _lin(c): return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+def _gam(c): return 12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
+def hex2rgb(h): return [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+def rgb2hex(rgb): return '#' + ''.join('%02x' % round(min(1, max(0, v)) * 255) for v in rgb)
+
+def rgb2lab(rgb):
+    r, g, b = map(_lin, rgb)
+    l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b) ** (1 / 3)
+    m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b) ** (1 / 3)
+    s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b) ** (1 / 3)
+    return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+            1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+            0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s]
+
+def _lab2lin(L, a, b):
+    l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3
+    m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3
+    s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3
+    return [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+            -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+            -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s]
+
+def _ok(lin): return all(-1e-4 <= v <= 1 + 1e-4 for v in lin)
+
+def lab2hex(lab):
+    L, a, b = lab
+    L = min(1, max(0, L))
+    lin = _lab2lin(L, a, b)
+    if not _ok(lin):
+        lo, hi = 0.0, 1.0
+        for _ in range(24):
+            k = (lo + hi) / 2
+            lo, hi = (k, hi) if _ok(_lab2lin(L, a * k, b * k)) else (lo, k)
+        lin = _lab2lin(L, a * lo, b * lo)
+    return rgb2hex([_gam(min(1, max(0, v))) for v in lin])
+
+def lab(h): return rgb2lab(hex2rgb(h))
+def chroma(lb): return math.hypot(lb[1], lb[2])
+def hue(lb): return math.degrees(math.atan2(lb[2], lb[1])) % 360
+
+
+class Mapper:
+    """Maps the colors of a Yaru stylesheet onto a theme."""
+    # hue ranges (OKLab degrees) of Yaru's color families, and the base color of each
+    FAMILIES = {'blue': (238, 266, 0.03), 'red': (12, 32, 0.06), 'green': (130, 168, 0.08), 'yellow': (58, 100, 0.08)}
+
+    def __init__(self, ref_bg, ref_fg, bg, fg, family_targets, family_bases, map_grays, surfaces=False):
+        self.rb, self.rf = lab(ref_bg)[0], lab(ref_fg)[0]
+        self.B, self.F = lab(bg), lab(fg)
+        self.targets = {k: lab(v) for k, v in family_targets.items()}
+        self.bases = {k: lab(v) for k, v in family_bases.items()}
+        self.map_grays = map_grays
+        # light style "theme colors": white surfaces written as `white` (or #ffffff in GTK) take the theme's paper too
+        self.surfaces = surfaces or map_grays == 'light'
+        self.cache = {}
+
+    def family(self, lb):
+        c, h = chroma(lb), hue(lb)
+        for name, (h0, h1, cmin) in self.FAMILIES.items():
+            if name in self.targets and c >= cmin and h0 <= h <= h1:
+                return name
+        return 'gray' if c < 0.02 else None
+
+    def color(self, h):
+        h = h.lower()
+        if h in self.cache:
+            return self.cache[h]
+        out = h
+        lb = lab(h)
+        fam = self.family(lb)
+        if fam == 'gray' and self.map_grays == 'light':
+            if lb[0] >= 0.7 and h != '#000000':  # light surfaces take the theme's paper; dark pieces stay Ubuntu's
+                out = lab2hex([min(1.0, self.B[0] + (lb[0] - self.rb)), self.B[1], self.B[2]])
+        elif fam == 'gray' and self.map_grays and h not in ('#000000', '#ffffff'):
+            t = (lb[0] - self.rb) / (self.rf - self.rb)
+            if t < 0:
+                out = lab2hex([max(0.02, self.B[0] + (self.F[0] - self.B[0]) * t), self.B[1], self.B[2]])
+            elif t > 1:
+                out = lab2hex([self.B[0] + (self.F[0] - self.B[0]) * t, self.F[1], self.F[2]])
+            else:
+                out = lab2hex([self.B[i] + (self.F[i] - self.B[i]) * t for i in range(3)])
+        elif fam in self.targets:
+            T, S = self.targets[fam], self.bases[fam]
+            k = chroma(T) / max(chroma(S), 1e-6)
+            c, ht = chroma(lb) * k, math.atan2(T[2], T[1])
+            L = min(T[0] + 0.06, 0.98, max(0.05, lb[0] + (T[0] - S[0])))
+            out = lab2hex([L, c * math.cos(ht), c * math.sin(ht)])
+        self.cache[h] = out
+        return out
+
+    # declarations whose value may hold colors; text color is told apart from surfaces (backgrounds, borders)
+    DECL = re.compile(r'((?:\A|[{;])\s*)(color|background(?:-color|-image)?|border(?:-(?:top|right|bottom|left))?(?:-color)?'
+                      r'|outline(?:-color)?|box-shadow|caret-color)(\s*:\s*)([^;{}]+)')
+
+    def white_surface(self):
+        """What a pure white surface becomes: a touch lighter than the theme's paper, in its tint."""
+        if self.map_grays == 'light':
+            return lab2hex([min(1.0, self.B[0] + (1.0 - self.rb)), self.B[1], self.B[2]])
+        t = (1.0 - self.rb) / (self.rf - self.rb)
+        return lab2hex([max(0.02, min(1.0, self.B[0] + (self.F[0] - self.B[0]) * t)), self.B[1], self.B[2]])
+
+    def ink(self, h):
+        """Ubuntu's dark gray text on light surfaces becomes the theme's own ink (same lightness step)."""
+        lb = lab(h)
+        if chroma(lb) >= 0.02 or lb[0] >= 0.5:
+            return h
+        return lab2hex([max(0.05, min(0.6, self.F[0] + (lb[0] - self.rf))), self.F[1], self.F[2]])
+
+    def _light_decl(self, m, hold):
+        pre, prop, sep, val = m.groups()
+        if prop == 'color':
+            if self.map_grays == 'light':  # the shell: GTK's dark grays are already mapped
+                val = re.sub(r'#[0-9a-fA-F]{6}(?![0-9a-fA-F])', lambda mm: hold(self.ink(mm.group(0))), val)
+            return pre + prop + sep + val
+        val = re.sub(r'(?<![-\w#@.])white(?![-\w])', lambda mm: hold(self.white_surface()), val)
+        if self.map_grays is True:
+            val = re.sub(r'#[fF]{6}(?![0-9a-fA-F])', lambda mm: hold(self.white_surface()), val)
+        if self.map_grays == 'light':
+            def overlay(mm):
+                r, g, b = (int(x) for x in mm.group(2, 3, 4))
+                ink = self.ink(rgb2hex([r / 255, g / 255, b / 255]))
+                if mm.group(1) != 'rgba' or (r, g, b) == (0, 0, 0) or ink == rgb2hex([r / 255, g / 255, b / 255]):
+                    return mm.group(0)
+                return hold('rgba(%d, %d, %d%s' % (*(round(v * 255) for v in hex2rgb(ink)), mm.group(5)))
+            val = re.sub(r'(rgba?)\(\s*(\d+),\s*(\d+),\s*(\d+)(\s*,)', overlay, val)  # see-through dark overlays
+            # shades the shell mixes from Ubuntu's ink (hover, pressed, separators) mix from the theme's ink
+            val = re.sub(r'(st-mix\(\s*)(#[0-9a-fA-F]{6})(?![0-9a-fA-F])', lambda mm: mm.group(1) + hold(self.ink(mm.group(2))), val)
+        return pre + prop + sep + val
+
+    def css(self, text):
+        held = []
+
+        def hold(v):
+            held.append(v)
+            return '\x00%d\x00' % (len(held) - 1)
+        if self.surfaces:
+            text = self.DECL.sub(lambda m: self._light_decl(m, hold), text)
+            if self.map_grays is True:  # GTK's named surface colors (views, text areas) that are pure white
+                text = re.sub(r'(@define-color\s+(?:\w*base_color|\w*_bg)\s+)(?:#[fF]{6}(?![0-9a-fA-F])|white(?![-\w]))',
+                              lambda m: m.group(1) + hold(self.white_surface()), text)
+
+        def hx(m):
+            return self.color(m.group(0))
+        def rgba(m):
+            r, g, b = (int(x) for x in m.group(2, 3, 4))
+            if (r, g, b) in ((0, 0, 0), (255, 255, 255)):
+                return m.group(0)
+            new = hex2rgb(self.color(rgb2hex([r / 255, g / 255, b / 255])))
+            return '%s(%d, %d, %d%s' % (m.group(1), *(round(v * 255) for v in new), m.group(5))
+        text = re.sub(r'#[0-9a-fA-F]{6}(?![0-9a-fA-F])', hx, text)
+        text = re.sub(r'(rgba?)\(\s*(\d+),\s*(\d+),\s*(\d+)(\s*[,)])', rgba, text)
+        if held:  # colors settled above go in last, so the general mapping never touches them again
+            text = re.sub('\x00(\\d+)\x00', lambda m: held[int(m.group(1))], text)
+        return text
+
+
+
+def run(*cmd, quiet=False):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        return r.stdout.strip()
+    except FileNotFoundError:
+        if not quiet:
+            print(T('  (skipped: %s is not installed)', '  (تخطّيت: الأمر %s غير موجود)') % cmd[0])
+        return ''
+
+def gget(schema, key): return run('gsettings', 'get', schema, key, quiet=True).strip("'")
+def gset(schema, key, value):
+    if gget(schema, key) != str(value).strip("'"):
+        run('gsettings', 'set', schema, key, str(value))
+
+def write(path, text):
+    # written next to the target, then renamed over it: nothing ever reads a half-written file
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = '%s.tmp%d' % (path, os.getpid())
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+
+def load_json(path, default):
+    try:
+        with open(path, encoding='utf-8') as fh:
+            v = json.load(fh)
+        return v if isinstance(v, type(default)) else default
+    except Exception:
+        return default
+
+def lower_priority():
+    """Building runs only on CPU and disk time the desktop is not using, so nothing stutters."""
+    try:
+        os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+    except Exception:
+        try:
+            os.nice(19)
+        except Exception:
+            pass
+    try:
+        import ctypes, platform
+        nr = {'x86_64': 251, 'aarch64': 30}.get(platform.machine())
+        if nr:
+            ctypes.CDLL(None, use_errno=True).syscall(nr, 1, 0, 3 << 13)  # ioprio_set(PROCESS, self, IDLE)
+    except Exception:
+        pass
+
+
+# ---------- builders ----------
+def _lum(h):
+    r, g, b = (_lin(x) for x in hex2rgb(h))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+def contrast(a, b):
+    x, y = _lum(a), _lum(b)
+    return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+
+def repair_text(rule, candidates, allow_add=False):
+    # a rule that paints its own background must keep its text readable (4.5:1)
+    bgs = re.findall(r'(?<![-\w])background-color:\s*(#[0-9a-fA-F]{6})(?![0-9a-fA-F])', rule)
+    if not bgs:
+        return rule
+    bg = bgs[-1]
+    def fix(m):
+        val = m.group(2)
+        cur = '#ffffff' if val == 'white' else val
+        if contrast(cur, bg) >= 4.5:
+            return m.group(0)
+        return m.group(1) + max(candidates, key=lambda c: contrast(c, bg))
+    out = re.sub(r'((?<![-\w])color:\s*)(#[0-9a-fA-F]{6}(?![0-9a-fA-F])|white(?![-\w]))', fix, rule)
+    # a colored background (badge, warning, destructive) with no text color of its own gets one
+    if allow_add and out == rule and not re.search(r'(?<![-\w])color:', rule) and '{' in rule:
+        out = rule.rstrip() + '\n  color: %s; ' % max(candidates, key=lambda c: contrast(c, bg))
+    return out
+
+def build_shell(src, dst, accent, accent_fg, mapper=None, fg=None, red=None, dark=None, keep=False):
+    if not os.path.isfile(src):
+        print(T('  note: not found:', '  تنبيه: لم أجد'), src)
+        return
+    parts = open(src, encoding='utf-8').read().split('}')
+    out = []
+    for part in parts:
+        if '#panel' in part.split('{')[0]:
+            out.append(part)  # top bar rules stay exactly as Ubuntu ships them
+            continue
+        p = mapper.css(part) if mapper else part
+        # accent goes in after the mapping, so the mapper never re-colors the accent itself
+        p = p.replace('-st-accent-fg-color', accent_fg).replace('-st-accent-color', accent)
+        if fg:
+            p = re.sub(r'(?<![-\w])color:\s*(white|#ffffff)(?![-\w])', 'color: ' + fg, p)
+        if red:
+            p = re.sub(r'(?<![-\w])background-color:\s*red(?![-\w])', 'background-color: ' + red, p)
+        if fg and dark:
+            # only backgrounds that were Ubuntu's red/green/yellow (badges, warnings) may receive a new text color
+            src_bgs = re.findall(r'(?<![-\w])background-color:\s*(#[0-9a-fA-F]{6})(?![0-9a-fA-F])', part)
+            semantic = bool(mapper and src_bgs and mapper.family(lab(src_bgs[-1])) in ('red', 'green', 'yellow'))
+            if semantic or re.search(r'(?<![-\w])background-color:\s*red(?![-\w])', part):
+                p = repair_text(p, [fg, dark, '#ffffff'], semantic)
+        if keep and _BG.findall(part):
+            p = keep_contrast(part, p)
+        out.append(p)
+    write(os.path.join(dst, 'gnome-shell', 'gnome-shell.css'), '}'.join(out))
+
+
+def recolor_png(src, dst, ref_rgb, target_hex, hue_tol=20):
+    from PIL import Image, ImageChops
+    TH, TS, TV = colorsys.rgb_to_hsv(*hex2rgb(target_hex))
+    rh, rs, rv = colorsys.rgb_to_hsv(*(c / 255 for c in ref_rgb))
+    hc, th = round(rh * 255), round(TH * 255)
+    lut_h = [255 if min(abs(x - hc), 256 - abs(x - hc)) <= hue_tol else 0 for x in range(256)]
+    lut_m = [0 if x < 4 else 255 if x >= 12 else round((x - 4) * 255 / 8) for x in range(256)]
+    lut_s = [min(255, round(x * TS / max(rs, 1e-6))) for x in range(256)]
+    lut_v = [min(255, round(x * TV / max(rv, 1e-6))) for x in range(256)]
+    im = Image.open(src).convert('RGBA')
+    a, rgb = im.getchannel('A'), im.convert('RGB')
+    h, s, v = rgb.convert('HSV').split()
+    m = ImageChops.multiply(h.point(lut_h), s.point(lut_m))
+    new = Image.merge('HSV', (Image.new('L', im.size, th), s.point(lut_s), v.point(lut_v))).convert('RGB')
+    out = Image.composite(new, rgb, m)
+    out.putalpha(a)
+    out.save(dst)
+
+
+_BG = re.compile(r'(?<![-\w])background-color:\s*(#[0-9a-fA-F]{6})(?![0-9a-fA-F])')
+_FG = re.compile(r'((?<![-\w])color:\s*)(#[0-9a-fA-F]{6})(?![0-9a-fA-F])')
+
+
+def keep_contrast(orig, mapped):
+    # text never ends up harder to read than in Ubuntu's own theme (capped at 4.5:1)
+    ob, of, mb = _BG.findall(orig), _FG.findall(orig), _BG.findall(mapped)
+    if not (ob and of and mb):
+        return mapped
+    need = min(contrast(of[-1][1], ob[-1]), 4.5)
+    bg = mb[-1]
+    def fix(m):
+        cur = m.group(2)
+        if contrast(cur, bg) >= need - 0.05:
+            return m.group(0)
+        def push(up):
+            L = lab(cur)
+            for _ in range(100):
+                L = [min(1.0, L[0] + 0.01) if up else max(0.0, L[0] - 0.01), L[1], L[2]]
+                if contrast(lab2hex(L), bg) >= need:
+                    break
+            return lab2hex(L)
+        # text lighter than its background gets lighter, darker text gets darker; if that side runs out, the other side
+        first = push(lab(cur)[0] >= lab(bg)[0])
+        if contrast(first, bg) < need:
+            first = max(first, push(lab(cur)[0] < lab(bg)[0]), key=lambda c: contrast(c, bg))
+        return m.group(1) + first
+    return _FG.sub(fix, mapped)
+
+
+def repair_css(src, mapper, candidates):
+    # map the colors, then keep text readable: on accent/red/green/yellow backgrounds (4.5:1),
+    # and everywhere else at least as readable as in Ubuntu's theme
+    out = []
+    for part in src.split('}'):
+        p = mapper.css(part)
+        bgs = _BG.findall(part)
+        if candidates and bgs and mapper.family(lab(bgs[-1])) in mapper.targets:
+            p = repair_text(p, candidates)
+        elif bgs:
+            p = keep_contrast(part, p)
+        out.append(p)
+    return '}'.join(out)
+
+
+
+# ---------- Ubuntu's GTK theme files, read in-process ----------
+def _stamp(path):
+    try:
+        st = os.stat(path)
+        return '%s:%d:%d' % (path, st.st_size, int(st.st_mtime))
+    except OSError:
+        return ''
+
+def yaru_files(mode, ver):
+    """{relative path: bytes} of Ubuntu's GTK theme for this style and GTK version."""
+    src = GTK_SRC[mode]
+    gres = os.path.join(src, 'gtk-%s' % ver, 'gtk.gresource')
+    if not os.path.isfile(gres):
+        return {}
+    prefix = '/com/ubuntu/themes/%s/%s/' % (os.path.basename(src), ver)
+    out = {}
+    try:
+        import gi
+        gi.require_version('Gio', '2.0')
+        from gi.repository import Gio
+        res = Gio.Resource.load(gres)
+        def walk(path):
+            for child in res.enumerate_children(path, Gio.ResourceLookupFlags.NONE):
+                if child.endswith('/'):
+                    walk(path + child)
+                else:
+                    out[(path + child)[len(prefix):]] = res.lookup_data(path + child, Gio.ResourceLookupFlags.NONE).get_data()
+        walk(prefix)
+        return out
+    except Exception:
+        out.clear()
+    for r in run('gresource', 'list', gres).splitlines():  # fallback: the gresource tool
+        if r.startswith(prefix):
+            out[r[len(prefix):]] = subprocess.run(['gresource', 'extract', gres, r], capture_output=True).stdout
+    return out
+
+def _recolor_job(args):
+    src, dst, ref, accent = args
+    try:
+        recolor_png(src, dst, ref, accent)
+    except Exception:
+        shutil.copyfile(src, dst)
+
+def recolor_many(jobs):
+    """Recolor PNGs on several cores at idle priority (the pool inherits it)."""
+    if len(jobs) < 24:
+        for j in jobs:
+            _recolor_job(j)
+        return
+    try:
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+        ctx = multiprocessing.get_context('fork')  # workers are copies of this process: same code, same idle priority
+        with ProcessPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 1)), mp_context=ctx) as ex:
+            list(ex.map(_recolor_job, jobs, chunksize=16))
+    except Exception:
+        for j in jobs:  # no worker processes here: one by one
+            _recolor_job(j)
+
+def _prune(folder, keep, protect=()):
+    try:
+        items = [os.path.join(folder, n) for n in os.listdir(folder)]
+    except OSError:
+        return
+    items = sorted((p for p in items if os.path.isdir(p) and p not in protect), key=os.path.getmtime, reverse=True)
+    for p in items[keep:]:
+        shutil.rmtree(p, ignore_errors=True)
+
+def assets_for(mode, ver, files, accent):
+    """Folder of this GTK theme's PNG assets recolored to the accent. Built once per accent, then reused."""
+    pngs = [r for r in files if r.endswith('.png') and not r.endswith('.symbolic.png')]
+    key = hashlib.sha1(('%s|%s|%s|%s|%d' % (_stamp(os.path.join(GTK_SRC[mode], 'gtk-%s' % ver, 'gtk.gresource')),
+                                             mode, ver, accent, TOOL_VERSION)).encode()).hexdigest()[:12]
+    out = os.path.join(CACHE, 'assets', key)
+    if os.path.isfile(os.path.join(out, '.done')):
+        os.utime(out)
+        return out
+    shutil.rmtree(out, ignore_errors=True)
+    orig = os.path.join(out, '.orig')
+    jobs = []
+    for r in pngs:
+        sp, dp = os.path.join(orig, r), os.path.join(out, r)
+        os.makedirs(os.path.dirname(sp), exist_ok=True)
+        os.makedirs(os.path.dirname(dp), exist_ok=True)
+        with open(sp, 'wb') as fh:
+            fh.write(files[r])
+        jobs.append((sp, dp, (0x00, 0x6f, 0xe2) if mode == 'dark' else (0x00, 0x73, 0xe5), accent))
+    recolor_many(jobs)
+    shutil.rmtree(orig, ignore_errors=True)
+    open(os.path.join(out, '.done'), 'w').close()
+    _prune(os.path.join(CACHE, 'assets'), 12, (out,))
+    return out
+
+def _place(src, dst):
+    try:
+        os.link(src, dst)  # same disk: no copy at all
+    except OSError:
+        shutil.copyfile(src, dst)
+
+def build_gtk(mode, dst, accent, mapper, have_pil, text_candidates=None):
+    for ver in ('3.0', '4.0'):
+        files = yaru_files(mode, ver)
+        if not files:
+            continue
+        adir = assets_for(mode, ver, files, accent) if have_pil else None
+        outdir = os.path.join(dst, 'gtk-%s' % ver)
+        for rel, data in files.items():
+            path = os.path.join(outdir, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if rel.endswith('.css'):
+                with open(path, 'w', encoding='utf-8') as fh:
+                    fh.write(repair_css(data.decode('utf-8'), mapper, text_candidates))
+            elif adir and os.path.isfile(os.path.join(adir, rel)):
+                _place(os.path.join(adir, rel), path)
+            else:
+                with open(path, 'wb') as fh:
+                    fh.write(data)
+    with open(os.path.join(dst, 'index.theme'), 'w') as fh:
+        fh.write('[Desktop Entry]\nType=X-GNOME-Metatheme\nName=%s\nComment=Yaru recolored by Repaint\nEncoding=UTF-8\n\n'
+                 '[X-GNOME-Metatheme]\nGtkTheme=%s\n' % (os.path.basename(dst), os.path.basename(dst)))
+
+
+# ---------- icons: one folder per accent, built once ----------
+def icon_theme_for(accent):
+    if not any(os.path.isdir(src) for src, _ in ICON_SRC):
+        return None  # this Ubuntu has no Yaru accent icons to recolor: the system icons stay
+    name = '%s-%s' % (ACCENT, accent.lstrip('#').lower())
+    out = os.path.join(ICONS, name)
+    if os.path.isfile(os.path.join(out, 'index.theme')):
+        os.utime(out)
+        return name
+    tmp = os.path.join(ICONS, '.%s.tmp%d' % (name, os.getpid()))
+    shutil.rmtree(tmp, ignore_errors=True)
+    recolor = {'places', 'actions', 'apps', 'emblems', 'status'}
+    jobs = []
+    for src, ref in ICON_SRC:
+        for root, _, files in os.walk(src):
+            rel = os.path.relpath(root, src)
+            for f in files:
+                if f in ('index.theme', 'icon-theme.cache'):
+                    continue
+                sp, dp = os.path.join(root, f), os.path.join(tmp, rel, f)
+                os.makedirs(os.path.dirname(dp), exist_ok=True)
+                if os.path.lexists(dp):
+                    os.remove(dp)
+                if f.endswith('.png') and os.path.basename(rel) in recolor:
+                    jobs.append((sp, dp, ref, accent))
+                else:
+                    try:
+                        shutil.copyfile(sp, dp)
+                    except OSError:
+                        pass
+    recolor_many(jobs)
+    idx = configparser.ConfigParser(interpolation=None)
+    idx.optionxform = str
+    idx['Icon Theme'] = {'Name': name, 'Comment': 'Yaru recolored', 'Inherits': 'Yaru-dark,Yaru,Humanity,hicolor', 'Example': 'folder'}
+    dirs = []
+    for src, _ in ICON_SRC:
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.optionxform = str
+        cp.read(os.path.join(src, 'index.theme'))
+        if not cp.has_section('Icon Theme'):
+            continue
+        for d in cp['Icon Theme'].get('Directories', '').split(','):
+            if d and d not in dirs and cp.has_section(d) and os.path.isdir(os.path.join(tmp, d)):
+                dirs.append(d)
+                idx[d] = dict(cp[d])
+    idx['Icon Theme']['Directories'] = ','.join(dirs)
+    with open(os.path.join(tmp, 'index.theme'), 'w') as fh:
+        idx.write(fh, space_around_delimiters=False)
+    run('gtk-update-icon-cache', '-q', '-t', '-f', tmp, quiet=True)
+    shutil.rmtree(out, ignore_errors=True)
+    os.rename(tmp, out)
+    return name
+
+
+# ---------- terminal and GTK4 ----------
+def build_terminal(t):
+    """Ptyxis (Ubuntu 25.10 and newer) gets a palette with both styles; GNOME Terminal (24.04) gets the
+    colors of the current style on its default profile."""
+    term = t['term']
+    lt = term.get('light') or term
+    done = False
+    uuid = gget('org.gnome.Ptyxis', 'default-profile-uuid')
+    if uuid:
+        lines = ['[Palette]', 'Name=%s (Repaint)' % t['name']]
+        for sec, tm in (('Dark', term), ('Light', lt)):
+            lines += ['', '[%s]' % sec, 'Foreground=%s' % tm['fg'], 'Background=%s' % tm['bg']]
+            lines += ['Color%d=%s' % (i, c) for i, c in enumerate(tm['c'])]
+        write(os.path.join(PALETTES, NAME + '.palette'), '\n'.join(lines) + '\n')
+        run('gsettings', 'set', 'org.gnome.Ptyxis.Profile:/org/gnome/Ptyxis/Profiles/%s/' % uuid, 'palette', NAME, quiet=True)
+        done = True
+    return gnome_terminal(t, mode_now()) or done
+
+GT_KEYS = ('use-theme-colors', 'foreground-color', 'background-color', 'palette', 'bold-color-same-as-fg')
+
+def _gt_profile():
+    uuid = gget('org.gnome.Terminal.ProfilesList', 'default')
+    if not re.fullmatch(r'[0-9a-fA-F-]{36}', uuid or ''):
+        return None  # GNOME Terminal is not installed (or has no profile yet)
+    return 'org.gnome.Terminal.Legacy.Profile:/org/gnome/terminal/legacy/profiles:/:%s/' % uuid
+
+def gnome_terminal(t, mode):
+    path = _gt_profile()
+    if not path:
+        return False
+    if not os.path.exists(GT_BACKUP):  # the colors you had, kept once, so undo puts them back exactly
+        write(GT_BACKUP, json.dumps({'path': path, 'keys': {k: run('gsettings', 'get', path, k, quiet=True) for k in GT_KEYS}}))
+    term = t['term']
+    tm = term if mode == 'dark' else (term.get('light') or term)
+    gset(path, 'use-theme-colors', 'false')
+    gset(path, 'bold-color-same-as-fg', 'true')
+    gset(path, 'foreground-color', "'%s'" % tm['fg'])
+    gset(path, 'background-color', "'%s'" % tm['bg'])
+    gset(path, 'palette', '[%s]' % ', '.join("'%s'" % c for c in tm['c']))
+    return True
+
+def gnome_terminal_restore():
+    b = load_json(GT_BACKUP, {})
+    path = b.get('path')
+    for k, v in (b.get('keys') or {}).items():
+        if v:
+            run('gsettings', 'set', path, k, v, quiet=True)
+        else:
+            run('gsettings', 'reset', path, k, quiet=True)
+
+_ADW = []
+
+def adw_version():
+    """libadwaita on this system: 1.6 and newer take colors as CSS variables, 1.5 (Ubuntu 24.04) as named colors."""
+    if not _ADW:
+        m = re.match(r'(\d+)\.(\d+)', run('dpkg-query', '-W', '-f=${Version}', 'libadwaita-1-0', quiet=True))
+        ver = (int(m.group(1)), int(m.group(2))) if m else None
+        if ver is None:
+            try:
+                import gi
+                gi.require_version('Adw', '1')
+                from gi.repository import Adw
+                ver = (Adw.get_major_version(), Adw.get_minor_version())
+            except Exception:
+                ver = (1, 99)
+        _ADW.append(ver)
+    return _ADW[0]
+
+def _gtk4_vars(v, full):
+    out = ['--accent-bg-color: %s;' % v['ac'], '--accent-fg-color: %s;' % v['afg'], '--accent-color: %s;' % v['acText']]
+    if not full:
+        return out
+    pairs = [('destructive', 'red'), ('success', 'green'), ('warning', 'yellow'), ('error', 'red')]
+    for name, k in pairs:
+        out += ['--%s-bg-color: %s;' % (name, v[k]), '--%s-fg-color: %s;' % (name, v[k + 'Fg']), '--%s-color: %s;' % (name, v[k + 'Text'])]
+    fg = v['fg']
+    out += ['--window-bg-color: %s;' % v['window'], '--window-fg-color: %s;' % fg,
+            '--view-bg-color: %s;' % v['view'], '--view-fg-color: %s;' % fg,
+            '--headerbar-bg-color: %s;' % v['headerbar'], '--headerbar-fg-color: %s;' % fg, '--headerbar-backdrop-color: %s;' % v['window'],
+            '--sidebar-bg-color: %s;' % v['sidebar'], '--sidebar-fg-color: %s;' % fg, '--sidebar-backdrop-color: %s;' % v['sidebarBackdrop'],
+            '--secondary-sidebar-bg-color: %s;' % v['sidebarBackdrop'], '--secondary-sidebar-fg-color: %s;' % fg,
+            '--secondary-sidebar-backdrop-color: %s;' % v['window'], '--card-fg-color: %s;' % fg,
+            '--popover-bg-color: %s;' % v['popover'], '--popover-fg-color: %s;' % fg,
+            '--dialog-bg-color: %s;' % v['popover'], '--dialog-fg-color: %s;' % fg,
+            '--thumbnail-bg-color: %s;' % v['thumbnail'], '--thumbnail-fg-color: %s;' % fg]
+    return out
+
+def gtk4_css(t, mode=None):
+    d, l = t['dark'], t['light']
+    light_full = l.get('style') == 'theme'
+    if adw_version() < (1, 6):
+        # libadwaita 1.5: named colors, for the current style only (rewritten when the style changes)
+        mode = mode or mode_now()
+        lines = _gtk4_vars(d, True) if mode == 'dark' else _gtk4_vars(l, light_full)
+        named = ['@define-color %s %s' % (k.strip()[2:].replace('-', '_'), v.strip()) for k, v in (x.split(':', 1) for x in lines)]
+        return '/* %s — GTK4 %s (Repaint %s) */\n%s\n' % (t['name'], mode, TOOL_RELEASE, '\n'.join(named))
+    return '/* %s — GTK4 (Repaint %s) */\n:root {\n  %s\n}\n@media (prefers-color-scheme: dark) {\n  :root {\n    %s\n  }\n}\n' % (
+        t['name'], TOOL_RELEASE, '\n  '.join(_gtk4_vars(l, light_full)), '\n    '.join(_gtk4_vars(d, True)))
+
+
+# ---------- building one style of a theme, off-screen ----------
+def theme_key(t, mode):
+    """Name of a built style: changes only when what that style shows changes (or Ubuntu updates Yaru).
+    Dark and light have their own key, so changing only the light style rebuilds only the light theme."""
+    shell = SHELL_DARK if mode == 'dark' else SHELL_LIGHT
+    blob = json.dumps({'c': t[mode], 'v': LIGHT_BUILD if mode == 'light' else TOOL_VERSION,
+                       'y': [_stamp(shell)] + [_stamp(os.path.join(GTK_SRC[mode], 'gtk-%s' % v, 'gtk.gresource')) for v in ('3.0', '4.0')]},
+                      sort_keys=True)
+    return hashlib.sha1(blob.encode()).hexdigest()[:8]
+
+def build_style(mode, t, name, have_pil):
+    """Build Repaint-Dark-…/Repaint-Light-… in a hidden folder and rename it into place when complete."""
+    out = os.path.join(THEMES, name)
+    if os.path.isfile(os.path.join(out, '.complete')):
+        os.utime(out)
+        return False  # already built: switching to it is instant
+    tmp = os.path.join(THEMES, '.%s.tmp%d' % (name, os.getpid()))
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    if mode == 'dark':
+        d = t['dark']
+        fams = {'blue': d['ac'], 'red': d['red'], 'green': d['green'], 'yellow': d['yellow']}
+        shell = Mapper('#222222', '#f2f2f2', d['window'], d['fg'], {k: v for k, v in fams.items() if k != 'blue'},
+                       {'red': '#c7162b', 'green': '#3ec043', 'yellow': '#fea320'}, True)
+        W = lab(d['window'])
+        ink = lab2hex([0.2, W[1] * 0.6, W[2] * 0.6])
+        build_shell(SHELL_DARK, tmp, d['ac'], d['afg'], shell, d['fg'], d['red'], ink)
+        gtk = Mapper('#2c2c2c', '#f7f7f7', d['window'], d['fg'], fams,
+                     {'blue': '#006fe2', 'red': '#c7162b', 'green': '#109b26', 'yellow': '#f99b11'}, True)
+        build_gtk('dark', tmp, d['ac'], gtk, have_pil, [d['afg'], d['fg'], ink, '#ffffff'])
+    else:
+        l = t['light']
+        if l.get('style') == 'theme':
+            # the whole light version of the theme: its paper, ink, accent and signal colors
+            W = lab(l['window'])
+            ink = lab2hex([0.22, W[1] * 0.5, W[2] * 0.5])
+            shell = Mapper('#fafafa', '#222222', l['window'], l['fg'], {'red': l['red'], 'green': l['green'], 'yellow': l['yellow']},
+                           {'red': '#c7162b', 'green': '#0e7320', 'yellow': '#f99b11'}, 'light')
+            build_shell(SHELL_LIGHT, tmp, l['ac'], l['afg'], shell, keep=True)
+            fams = {'blue': l['ac'], 'red': l['red'], 'green': l['green'], 'yellow': l['yellow']}
+            gtk = Mapper('#fafafa', '#3d3d3d', l['window'], l['fg'], fams,
+                         {'blue': '#0073e5', 'red': '#c7162b', 'green': '#109b26', 'yellow': '#f99b11'}, True, surfaces=True)
+            build_gtk('light', tmp, l['ac'], gtk, have_pil, [l['afg'], '#ffffff', l['fg'], ink])
+        else:
+            # pure white: Ubuntu's light surfaces stay, only the accent follows the theme
+            build_shell(SHELL_LIGHT, tmp, l['ac'], l['afg'])
+            gtk = Mapper('#fafafa', '#3d3d3d', '#fafafa', '#3d3d3d', {'blue': l['ac']}, {'blue': '#0073e5'}, False)
+            build_gtk('light', tmp, l['ac'], gtk, have_pil, [l['afg'], '#ffffff', '#1e1e22'])
+    open(os.path.join(tmp, '.complete'), 'w').close()
+    shutil.rmtree(out, ignore_errors=True)
+    os.rename(tmp, out)
+    return True
+
+
+# ---------- switching ----------
+def mode_now():
+    return 'dark' if gget('org.gnome.desktop.interface', 'color-scheme') == 'prefer-dark' else 'light'
+
+def sync(reload_shell=False):
+    """Point GNOME at the built theme for the current style: one setting each, so each part reloads once."""
+    m = mode_now()
+    slots = load_json(SLOTS, {})
+    name = slots.get(m)
+    if not name or not os.path.isdir(os.path.join(THEMES, name)):
+        return
+    cur = load_json(os.path.join(STATE, 'current.json'), {})
+    if cur.get('dark') and cur.get('light'):
+        if adw_version() < (1, 6):  # named colors hold one style: write the one now shown
+            css = os.path.join(HOME, '.config/gtk-4.0/gtk.css')
+            text = gtk4_css(cur, m)
+            try:
+                same = open(css, encoding='utf-8').read() == text
+            except OSError:
+                same = False
+            if not same:
+                write(css, text)
+        if os.path.exists(GT_BACKUP) and cur.get('term'):
+            gnome_terminal(cur, m)
+    gset('org.gnome.desktop.interface', 'gtk-theme', name)
+    if reload_shell and gget(UT, 'name') == name:
+        run('gsettings', 'set', UT, 'name', "''")  # only when the same folder was rebuilt in place (old versions)
+    gset(UT, 'name', name)
+    icons = slots.get('icons')
+    if icons and os.path.isdir(os.path.join(ICONS, icons)):
+        gset('org.gnome.desktop.interface', 'icon-theme', icons)
+
+def _cleanup(slots):
+    active = [os.path.join(THEMES, slots[k]) for k in ('dark', 'light') if slots.get(k)]
+    for folder, prefix in LEGACY_PREFIXES:  # folders from before the rename, once nothing uses them
+        try:
+            for n in os.listdir(folder):
+                p = os.path.join(folder, n)
+                if n.startswith(prefix) and p not in active and n != slots.get('icons'):
+                    shutil.rmtree(p, ignore_errors=True)
+        except OSError:
+            pass
+    for prefix in (DARK + '-', LIGHT + '-'):
+        try:
+            mine = [os.path.join(THEMES, n) for n in os.listdir(THEMES) if n.startswith(prefix)]
+        except OSError:
+            continue
+        mine = sorted((p for p in mine if p not in active), key=os.path.getmtime, reverse=True)
+        for p in mine[KEEP - 1:]:
+            shutil.rmtree(p, ignore_errors=True)
+    try:
+        icons = sorted((os.path.join(ICONS, n) for n in os.listdir(ICONS) if n.startswith(ACCENT + '-')
+                        and n != slots.get('icons')), key=os.path.getmtime, reverse=True)
+        for p in icons[KEEP - 1:]:
+            shutil.rmtree(p, ignore_errors=True)
+    except OSError:
+        pass
+
+def apply(t, keep_apps=False):
+    if t.get('tool') not in COMPATIBLE:
+        sys.exit(T('This theme was made by a different version of Repaint. Update Repaint, then try again.',
+                   'هذا الثيم من إصدار آخر من Repaint. حدّث Repaint ثم أعد المحاولة.'))
+    t0 = time.time()
+    lower_priority()
+    t['light'].setdefault('style', 'pure')
+    try:
+        import PIL  # noqa: F401
+        have_pil = True
+    except ImportError:
+        have_pil = False
+    print(T('Theme %s:', 'ثيم %s:') % t['name'])
+    names = {'dark': '%s-%s' % (DARK, theme_key(t, 'dark')), 'light': '%s-%s' % (LIGHT, theme_key(t, 'light'))}
+    first = mode_now()
+    other = 'light' if first == 'dark' else 'dark'
+    timing = []
+    # 1) everything the screen shows now, built off-screen
+    built = build_style(first, t, names[first], have_pil)
+    timing.append('%s %.2fs%s' % (first, time.time() - t0, '' if built else ' (cached)'))
+    t1 = time.time()
+    icons = icon_theme_for(t['dark']['ac']) if have_pil else None
+    timing.append('icons %.2fs' % (time.time() - t1))
+    write(os.path.join(HOME, '.config/gtk-4.0/gtk.css'), gtk4_css(t))
+    write(os.path.join(HOME, '.config/gtk-3.0/gtk.css'), '/* Repaint: colors come from the Repaint-Dark / Repaint-Light GTK themes */\n')
+    term = build_terminal(t)
+    gset('org.gnome.shell.extensions.dash-to-dock', 'custom-background-color', 'true')
+    gset('org.gnome.shell.extensions.dash-to-dock', 'background-color', "'%s'" % t['dark']['dock'])
+    slots = load_json(SLOTS, {})
+    old = dict(slots)
+    slots[first] = names[first]
+    if icons:
+        slots['icons'] = icons
+    write(SLOTS, json.dumps(slots))
+    # 2) one switch: each part of the desktop reloads once
+    t2 = time.time()
+    notice = None
+    if UT_EXT not in run('gnome-extensions', 'list', '--enabled', quiet=True):
+        run('gnome-extensions', 'enable', UT_EXT, quiet=True)
+        if UT_EXT in run('gnome-extensions', 'list', '--enabled', quiet=True):
+            write(os.path.join(STATE, 'enabled-extension'), UT_EXT)  # so undo turns it off again, and only then
+        elif os.path.isdir('/usr/share/gnome-shell/extensions/' + UT_EXT):
+            notice = 'relogin'  # installed after this session started: GNOME Shell sees it after the next login
+        else:
+            notice = 'no-user-theme ' + user_theme_package()
+    sync(reload_shell=old.get(first) == names[first] and built)
+    timing.append('switch %.2fs' % (time.time() - t2))
+    print(T('  ✓ system menus, GTK3 and GTK4 apps%s', '  ✓ قوائم النظام وتطبيقات GTK3 و GTK4%s') % (T(' and the terminal', ' والطرفية') if term else ''))
+    # 3) the other style, quietly afterwards
+    t3 = time.time()
+    built2 = build_style(other, t, names[other], have_pil)
+    slots = load_json(SLOTS, {})
+    slots[other] = names[other]
+    write(SLOTS, json.dumps(slots))
+    if mode_now() != first:
+        sync()
+    timing.append('%s %.2fs%s' % (other, time.time() - t3, '' if built2 else ' (cached)'))
+    write(os.path.join(STATE, 'current.json'), json.dumps(t, ensure_ascii=False))
+    _cleanup(slots)
+    flags = load_json(FLAGS, {})
+    if not (flags.get('sync') or flags.get('wallpaper')):
+        restart_files()  # the service does this when it runs (also later, once Files' windows close)
+    print('timing: ' + ', '.join(timing) + ', total %.2fs' % (time.time() - t0), flush=True)
+    stale = stale_apps()
+    if stale:  # the app shows these: GTK 4 programs keep the previous colors until reopened
+        print('reopen: ' + json.dumps([list(a) for a in stale], ensure_ascii=False), flush=True)
+    if notice:  # the app shows these: the system menus need one more step
+        print('notice: ' + notice, flush=True)
+    print(T('Done ✓ (style now: %s). GTK4 apps take the new colors when they are opened again.',
+            'تم ✓ (الوضع الحالي: %s). التطبيقات المبنية بـ GTK4 تأخذ الألوان الجديدة بعد إعادة فتحها.')
+          % (T('dark', 'داكن') if mode_now() == 'dark' else T('light', 'فاتح')))
+
+def user_theme_package():
+    """The Ubuntu package with the User Themes extension: part of gnome-shell-extensions in 24.04, its own package in 26.04."""
+    try:
+        ver = re.search(r'^VERSION_ID="?([\d.]+)', open('/etc/os-release').read(), re.M).group(1)
+        return 'gnome-shell-extensions' if tuple(map(int, ver.split('.'))) < (26, 4) else 'gnome-shell-extension-user-theme'
+    except (OSError, AttributeError, ValueError):
+        return 'gnome-shell-extension-user-theme'
+
+# ---------- open apps that still show the previous colors ----------
+def _desktop_names():
+    """exe name -> (English name, Arabic name), from the installed .desktop files."""
+    names = {}
+    for d in (os.path.join(HOME, '.local/share/applications'), '/usr/share/applications', '/var/lib/snapd/desktop/applications'):
+        try:
+            files = [f for f in os.listdir(d) if f.endswith('.desktop')]
+        except OSError:
+            continue
+        for f in files:
+            try:
+                text = open(os.path.join(d, f), encoding='utf-8', errors='replace').read()
+            except OSError:
+                continue
+            sec = text.split('[Desktop Entry]', 1)[-1].split('\n[', 1)[0]
+            ex = re.search(r'^Exec=(\S+)', sec, re.M)
+            en = re.search(r'^Name=(.+)$', sec, re.M)
+            ar = re.search(r'^Name\[ar\]=(.+)$', sec, re.M)
+            if ex and en:
+                key = os.path.basename(ex.group(1).strip('"'))
+                names.setdefault(key, (en.group(1).strip(), (ar or en).group(1).strip()))
+    return names
+
+PORTAL = ('xdg-desktop-portal-gnome', ('Open and Save dialogs', 'نوافذ فتح الملفات وحفظها'))
+
+def stale_apps():
+    """GTK 4 programs that started before the current colors were written. GTK 4 reads
+    ~/.config/gtk-4.0/gtk.css once, when a program starts, so these still show the previous theme
+    until they are closed and opened again. Returns [(English name, Arabic name, program)]."""
+    try:
+        written = os.stat(os.path.join(HOME, '.config/gtk-4.0/gtk.css')).st_mtime
+        btime = int(next(line.split()[1] for line in open('/proc/stat') if line.startswith('btime')))
+        hz = os.sysconf('SC_CLK_TCK')
+    except (OSError, StopIteration, ValueError):
+        return []
+    names, uid, out, seen = None, os.getuid(), [], set()
+    for pid in os.listdir('/proc'):
+        if not pid.isdigit() or int(pid) == os.getpid():
+            continue
+        try:
+            if os.stat('/proc/' + pid).st_uid != uid:
+                continue
+            with open('/proc/%s/stat' % pid) as fh:
+                start = btime + int(fh.read().rsplit(')', 1)[1].split()[19]) / hz
+            if start >= written - 1:
+                continue
+            with open('/proc/%s/maps' % pid) as fh:
+                if 'libgtk-4.so' not in fh.read():
+                    continue
+            cmd = [a.decode(errors='replace') for a in open('/proc/%s/cmdline' % pid, 'rb').read().split(b'\0') if a]
+        except (OSError, IndexError, ValueError):
+            continue
+        if any(a == SELF or a.startswith(APP_DIR + os.sep) or os.path.basename(a) == NAME for a in cmd):
+            continue  # this tool and its own app (the app follows the theme by itself)
+        exe = os.path.basename(cmd[0]) if cmd else ''
+        if exe.startswith('python') or exe in ('gjs', 'gjs-console'):
+            script = next((a for a in cmd[1:] if not a.startswith('-')), '')
+            exe = os.path.basename(script) or exe
+        if exe == PORTAL[0]:
+            label = PORTAL[1]
+        else:
+            if names is None:
+                names = _desktop_names()
+            label = names.get(exe, (exe, exe))
+        if label not in seen:
+            seen.add(label)
+            out.append((label[0], label[1], exe))
+    return out
+
+def _proc_start(pid):
+    try:
+        btime = int(next(line.split()[1] for line in open('/proc/stat') if line.startswith('btime')))
+        with open('/proc/%d/stat' % pid) as fh:
+            return btime + int(fh.read().rsplit(')', 1)[1].split()[19]) / os.sysconf('SC_CLK_TCK')
+    except (OSError, StopIteration, ValueError, IndexError):
+        return None
+
+def _io(pid):
+    try:
+        d = dict(line.split(':') for line in open('/proc/%d/io' % pid))
+        return int(d['rchar']) + int(d['wchar'])
+    except (OSError, KeyError, ValueError):
+        return None
+
+def _files_process():
+    """(pid, has_windows) of the running Files (Nautilus), without ever starting it; None if it is not running.
+    Files keeps running in the background after its last window closes, so it can hold the old colors for hours."""
+    try:
+        import gi
+        gi.require_version('Gio', '2.0')
+        from gi.repository import Gio, GLib
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        def call(dest, path, iface, method, args, rtype):
+            return bus.call_sync(dest, path, iface, method, args, GLib.VariantType(rtype),
+                                 Gio.DBusCallFlags.NO_AUTO_START, 2000, None).unpack()
+        D = ('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus')
+        if not call(*D, 'NameHasOwner', GLib.Variant('(s)', ('org.gnome.Nautilus',)), '(b)')[0]:
+            return None
+        pid = call(*D, 'GetConnectionUnixProcessID', GLib.Variant('(s)', ('org.gnome.Nautilus',)), '(u)')[0]
+        # each open window is exported at /org/gnome/Nautilus/window/<n>
+        xml = call('org.gnome.Nautilus', '/org/gnome/Nautilus/window', 'org.freedesktop.DBus.Introspectable', 'Introspect', None, '(s)')[0]
+        return pid, '<node name=' in xml
+    except Exception:
+        return None
+
+def restart_files(force=False):
+    """Restart Files so it reads the new colors — only when that loses nothing: no open window (unless you
+    asked, force) and no file being copied or moved right now (it is watched for a moment first)."""
+    css = os.path.join(HOME, '.config/gtk-4.0/gtk.css')
+    proc = _files_process()
+    if not proc:
+        return 'not-running'
+    pid, windows = proc
+    started = _proc_start(pid)
+    try:
+        if started is not None and started >= os.stat(css).st_mtime:
+            return 'fresh'
+    except OSError:
+        pass
+    if windows and not force:
+        return 'windows'
+    a = _io(pid)
+    time.sleep(1.0)
+    b = _io(pid)
+    if a is not None and b is not None and b - a > 256 * 1024:
+        return 'busy'  # reading or writing files: a copy or move may be running
+    if not force:
+        again = _files_process()  # a window opened during that second: leave it
+        if not again or again[0] != pid or again[1]:
+            return 'windows' if again else 'not-running'
+    run('nautilus', '-q', quiet=True)
+    print('Files restarted to read the new colors (pid %d)' % pid, flush=True)  # shows in: journalctl --user -u repaint
+    return 'restarted'
+
+def doctor():
+    """Everything that decides what the desktop shows, side by side, with what looks wrong."""
+    problems = []
+    def line(k, v):
+        print('  %-26s %s' % (k, v))
+    cur = load_json(os.path.join(STATE, 'current.json'), {})
+    slots, flags = load_json(SLOTS, {}), load_json(FLAGS, {})
+    m = mode_now()
+    yes, no = T('yes', 'نعم'), T('no', 'لا')
+    print(T('Repaint %s — check', 'Repaint %s — فحص') % TOOL_RELEASE)
+    try:
+        osname = re.search(r'^PRETTY_NAME="?([^"\n]+)', open('/etc/os-release').read(), re.M).group(1)
+    except (OSError, AttributeError):
+        osname = '—'
+    line(T('System', 'النظام'), '%s · GNOME Shell %s · libadwaita %d.%d' % (
+        osname, (run('gnome-shell', '--version', quiet=True).split() or ['', '—'])[-1], *adw_version()))
+    line(T('Style now', 'الوضع الآن'), T('dark', 'داكن') if m == 'dark' else T('light', 'فاتح'))
+    line(T('Applied theme', 'الثيم المطبّق'), '%s (%s) · %s %s' % (cur.get('name', '—'), cur.get('id', '—'), T('light:', 'الفاتح:'),
+                                                                  cur.get('light', {}).get('style', 'pure')))
+    try:
+        line(T('Applied at', 'وقت التطبيق'), time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(os.stat(os.path.join(STATE, 'current.json')).st_mtime)))
+    except OSError:
+        pass
+    want = slots.get(m)
+    for label, schema, key in (('gtk-theme', 'org.gnome.desktop.interface', 'gtk-theme'), (T('user-theme (menus)', 'user-theme (القوائم)'), UT, 'name'),
+                               ('icon-theme', 'org.gnome.desktop.interface', 'icon-theme')):
+        val = gget(schema, key)
+        line(label, val)
+        exp = slots.get('icons') if key == 'icon-theme' else want
+        if exp and val != exp:
+            problems.append(T('%s = %s, expected %s', '%s = %s، والمتوقع %s') % (label, val or '—', exp))
+    if UT_EXT not in run('gnome-extensions', 'list', '--enabled', quiet=True):
+        problems.append(T('The User Themes extension is off: the system menus keep Ubuntu\'s colors. Install %s, log out and in, then apply again.',
+                          'إضافة User Themes متوقفة: قوائم النظام تبقى بألوان Ubuntu. ثبّت %s ثم سجّل خروجك وادخل ثم طبّق من جديد.')
+                        % user_theme_package())
+    for k in ('dark', 'light'):
+        d = slots.get(k)
+        ok = bool(d) and os.path.isfile(os.path.join(THEMES, d, '.complete'))
+        line(T('Built %s', 'بناء %s') % (T('dark', 'الداكن') if k == 'dark' else T('light', 'الفاتح')), '%s %s' % (d or '—', '✓' if ok else '✗'))
+        if d and not ok:
+            problems.append(T('%s build is incomplete: %s', 'بناء %s ناقص: %s') % (k, d))
+    try:
+        head = open(os.path.join(HOME, '.config/gtk-4.0/gtk.css'), encoding='utf-8').readline()
+        line(T('GTK4 colors (gtk.css)', 'ألوان GTK4 (gtk.css)'), head.strip()[:60])
+        if cur.get('name') and cur['name'] not in head:
+            problems.append(T('gtk.css belongs to another theme than the applied one', 'ملف gtk.css لثيم آخر غير المطبّق'))
+    except OSError:
+        line(T('GTK4 colors (gtk.css)', 'ألوان GTK4 (gtk.css)'), '—')
+    pics = {k: gget('org.gnome.desktop.background', k) for k in ('picture-uri', 'picture-uri-dark')}
+    line(T('Light picture', 'صورة الفاتح'), pics['picture-uri'] or '—')
+    line(T('Dark picture', 'صورة الداكن'), pics['picture-uri-dark'] or '—')
+    if cur.get('id') == 'wallpaper' and pics['picture-uri'] and pics['picture-uri-dark'] and pics['picture-uri'] != pics['picture-uri-dark']:
+        problems.append(T('The light and dark styles use different pictures; the wallpaper theme is built from the dark one',
+                          'للفاتح والداكن صورتان مختلفتان؛ ثيم الخلفية يُبنى من صورة الداكن'))
+    wp = (yes if _wallpaper_applied() else T('yes (waits for «From your wallpaper»)', 'نعم (ينتظر تطبيق «من خلفيتك»)')) if flags.get('wallpaper') else no
+    line(T('Service', 'الخدمة'), '%s · %s %s · %s %s' % (run('systemctl', '--user', 'is-active', UNIT_NAME, quiet=True) or T('stopped', 'متوقفة'),
+                                                      T('sync:', 'المزامنة:'), yes if flags.get('sync') else no, T('wallpaper:', 'الخلفية:'), wp))
+    stale = stale_apps()
+    i = 1 if AR else 0
+    line(T('Apps with old colors', 'تطبيقات بألوان قديمة'), T(', ', '، ').join(a[i] for a in stale) or T('none', 'لا شيء'))
+    fp = _files_process()
+    line('Files', T('not running', 'لا يعمل') if not fp else T('running (pid %d), %s', 'يعمل (pid %d)، %s') % (
+        fp[0], T('windows open', 'نوافذه مفتوحة') if fp[1] else T('in the background, no windows', 'في الخلفية بلا نوافذ')))
+    if stale:
+        problems.append(T('Apps opened before the last change show the previous theme until closed and opened again: ',
+                          'تطبيقات مفتوحة من قبل آخر تغيير تُظهر الثيم السابق حتى تُغلق وتُفتح من جديد: ') + T(', ', '، ').join(a[i] for a in stale))
+    print()
+    print('\n'.join('✗ ' + p for p in problems) if problems else T('✓ no problems', '✓ لا مشاكل'))
+
+def refresh():
+    """Rebuild the applied theme if its builds are out of date (a newer tool, or Ubuntu updated Yaru)."""
+    cur = load_json(os.path.join(STATE, 'current.json'), {})
+    if not cur or cur.get('tool') not in COMPATIBLE or 'dark' not in cur or 'light' not in cur:
+        return
+    cur['light'].setdefault('style', 'pure')
+    slots = load_json(SLOTS, {})
+    fresh = all(slots.get(m) == '%s-%s' % (DARK if m == 'dark' else LIGHT, theme_key(cur, m))
+                and os.path.isfile(os.path.join(THEMES, slots[m], '.complete')) for m in ('dark', 'light'))
+    if fresh:
+        print(T('The applied theme is up to date ✓', 'الثيم المطبّق محدَّث ✓'))
+        return
+    print(T('Rebuilding the applied theme with the latest improvements…', 'أعيد بناء الثيم المطبّق ليأخذ آخر التحسينات…'), flush=True)
+    apply(cur, keep_apps=True)
+
+def toggle():
+    cur = gget('org.gnome.desktop.interface', 'color-scheme')
+    run('gsettings', 'set', 'org.gnome.desktop.interface', 'color-scheme', 'default' if cur == 'prefer-dark' else 'prefer-dark')
+    sync()
+
+
+# ---------- one small background service for both automatic features ----------
+UNIT = """[Unit]
+Description=Repaint: follow the dark/light style and the wallpaper
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%s daemon
+Restart=on-failure
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=graphical-session.target
+"""
+
+def _unit_path(name):
+    return os.path.join(HOME, '.config/systemd/user', name)
+
+def _remove_unit(name):
+    run('systemctl', '--user', 'disable', '--now', name, quiet=True)
+    if os.path.exists(_unit_path(name)):
+        os.remove(_unit_path(name))
+
+def ensure_daemon():
+    """Run the service only while at least one automatic feature is on; replace the two services of v6."""
+    flags = load_json(FLAGS, {})
+    changed = False
+    for name in LEGACY_UNITS:
+        if os.path.exists(_unit_path(name)):
+            _remove_unit(name)
+            changed = True
+    if flags.get('sync') or flags.get('wallpaper'):
+        write(_unit_path(UNIT_NAME), UNIT % SELF.replace('%', '%%'))
+        run('systemctl', '--user', 'daemon-reload')
+        run('systemctl', '--user', 'enable', UNIT_NAME)
+        run('systemctl', '--user', 'restart', UNIT_NAME)
+    else:
+        _remove_unit(UNIT_NAME)
+        changed = True
+    if changed:
+        run('systemctl', '--user', 'daemon-reload', quiet=True)
+
+def set_flag(name, on):
+    flags = load_json(FLAGS, {})
+    flags[name] = bool(on)
+    write(FLAGS, json.dumps(flags))
+    ensure_daemon()
+    label = {'sync': T('Follow dark and light style', 'المزامنة مع الوضع الداكن والفاتح'),
+             'wallpaper': T('Theme follows the wallpaper', 'الثيم من الخلفية تلقائياً')}[name]
+    print('%s: %s ✓' % (label, T('on', 'تعمل') if on else T('off', 'متوقفة')))
+
+def migrate():
+    """From the versions named "Ubuntu Themes" (tool ubuntu-theme): carry over the applied theme, the app
+    settings and which automatic features were on; stop and remove the old service, tool and app."""
+    cfg_old = os.path.join(HOME, '.config/ubuntu-theme-app/settings.json')
+    cfg_new = os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.join(HOME, '.config'), NAME, 'settings.json')
+    if os.path.isfile(cfg_old) and not os.path.exists(cfg_new):
+        write(cfg_new, open(cfg_old, encoding='utf-8').read())
+    if os.path.isdir(OLD_STATE):
+        for f in ('current.json', 'slots.json', 'daemon.json', 'enabled-extension'):
+            src, dst = os.path.join(OLD_STATE, f), os.path.join(STATE, f)
+            if os.path.isfile(src) and not os.path.exists(dst):
+                write(dst, open(src, encoding='utf-8').read())
+    flags = load_json(FLAGS, {})
+    old_units = [n for n in LEGACY_UNITS if os.path.exists(_unit_path(n))]
+    if 'ubuntu-theme-sync.service' in old_units:
+        flags['sync'] = True
+    if 'ubuntu-theme-wallpaper.service' in old_units:
+        flags['wallpaper'] = True
+    write(FLAGS, json.dumps(flags))
+    ensure_daemon()  # stops and removes the old services, starts Repaint's if a feature is on
+    if not old_units and not os.path.isdir(OLD_STATE):
+        return
+    for p in (os.path.join(HOME, '.local/bin/ubuntu-theme'), os.path.join(HOME, '.local/bin/ubuntu-theme.bak'),
+              os.path.join(PALETTES, 'ubuntu-theme.palette'),
+              os.path.join(HOME, '.local/share/applications/io.github.mohammedamohsen.UbuntuThemes.desktop'),
+              os.path.join(HOME, '.local/share/icons/hicolor/scalable/apps/io.github.mohammedamohsen.UbuntuThemes.svg')):
+        if os.path.lexists(p):
+            os.remove(p)
+    for d in (OLD_STATE, os.path.join(HOME, '.local/share/ubuntu-theme-app'), os.path.join(HOME, '.config/ubuntu-theme-app'),
+              os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.join(HOME, '.cache'), 'ubuntu-theme')):
+        shutil.rmtree(d, ignore_errors=True)
+    run('update-desktop-database', os.path.join(HOME, '.local/share/applications'), quiet=True)
+    print(T('Moved your settings from Ubuntu Themes to Repaint ✓', 'نُقلت إعداداتك من «ثيمات Ubuntu» إلى Repaint ✓'))
+
+def _engine():
+    sys.path.insert(0, APP_DIR)
+    try:
+        import engine
+    except ImportError:
+        sys.exit(T('The app files are missing (%s). Install Repaint again.', 'ملفات التطبيق مفقودة (%s). أعد تثبيت Repaint.') % APP_DIR)
+    return engine
+
+def _wallpaper_applied():
+    """The automatic wallpaper theme acts only while «From your wallpaper» is the applied theme."""
+    return load_json(os.path.join(STATE, 'current.json'), {}).get('id') == 'wallpaper'
+
+def wallpaper(auto=False):
+    # build a theme from the current wallpaper and apply it; --auto: only when the picture really changed,
+    # and only while the wallpaper theme is the one applied (a theme you chose yourself is never replaced)
+    if auto and not _wallpaper_applied():
+        return
+    eng = _engine()
+    path = eng.current_wallpaper()
+    if not path:
+        if not auto:
+            sys.exit(T('No wallpaper picture found.', 'لم أجد صورة الخلفية.'))
+        return
+    stamp = eng.wallpaper_stamp(path)
+    st = eng.load_settings()
+    if auto and st.get('wallpaper_last') == stamp:
+        return
+    # the accent the user picked in the app for this picture stays; a new picture starts from the best one
+    idx = st.get('wallpaper_accent', 0) if st.get('wallpaper_accent_for') == stamp else 0
+    try:
+        t = eng.wallpaper_theme(path, idx)
+    except Exception as e:
+        print(T('Could not read the wallpaper picture:', 'تعذر قراءة صورة الخلفية:'), e)
+        return
+    apply(eng.derive_full(t, st.get('light_style', 'pure'))['json'], keep_apps=auto)
+    print('wallpaper: theme updated from', os.path.basename(path), flush=True)
+    st = eng.load_settings()
+    st['wallpaper_last'] = stamp
+    eng.save_settings(st)
+
+def _auto_cmd():
+    return [sys.executable, os.path.abspath(__file__), 'wallpaper', '--auto']
+
+def daemon():
+    """Sleeps between events (GSettings signals and inotify, no polling). Style changes switch at once,
+    in-process; a new wallpaper starts a short-lived builder so this process stays small."""
+    import gi
+    gi.require_version('Gio', '2.0')
+    from gi.repository import Gio, GLib
+    from urllib.parse import unquote, urlparse
+    iface = Gio.Settings.new('org.gnome.desktop.interface')
+    bg = Gio.Settings.new('org.gnome.desktop.background')
+    st = {'timer': 0, 'proc': None, 'again': False, 'monitors': [], 'paths': set(), 'flags': {}}
+    E = Gio.FileMonitorEvent
+    TRIGGER = {E.CHANGES_DONE_HINT, E.CREATED, E.MOVED_IN, E.RENAMED, E.DELETED}
+
+    def flags_changed(*_a):
+        st['flags'] = load_json(FLAGS, {})
+        if st['flags'].get('wallpaper'):
+            rewatch()
+        else:
+            stop_watch()
+
+    def late_sync():
+        sync()
+        return False
+
+    def files_check():
+        # Files stays alive after its windows close and keeps the colors it started with:
+        # restart it once it has no window open (checked every 2 seconds, only while needed, for up to 8 hours)
+        st['files_tries'] = st.get('files_tries', 0) + 1
+        if restart_files() in ('windows', 'busy') and st['files_tries'] < 14400:
+            return True
+        st['files_timer'] = 0
+        return False
+
+    def applied_changed(*_a):
+        if not st.get('files_timer'):
+            st['files_tries'] = 0
+            st['files_timer'] = GLib.timeout_add_seconds(2, files_check)
+
+    def on_style(_s, key):
+        if key == 'color-scheme' and st['flags'].get('sync'):
+            sync()
+            GLib.timeout_add(1500, late_sync)  # once more, in case Ubuntu's settings write their theme just after
+
+    def paths():
+        out = set()
+        for key in ('picture-uri-dark', 'picture-uri'):
+            uri = bg.get_string(key)
+            if uri.startswith('file://'):
+                out.add(unquote(urlparse(uri).path))
+        return out
+
+    def stop_watch():
+        for m in st['monitors']:
+            m.cancel()
+        st['monitors'], st['paths'] = [], set()
+
+    def rewatch():
+        new = paths()
+        if new == st['paths'] and st['monitors']:
+            return
+        stop_watch()
+        st['paths'] = new
+        for p in new:
+            try:  # GIO watches the folder, so a file replaced by rename is seen too
+                m = Gio.File.new_for_path(p).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+            except GLib.Error:
+                continue
+            m.connect('changed', on_file)
+            st['monitors'].append(m)
+
+    def run_now():
+        st['timer'] = 0
+        if st['proc'] is not None:  # one at a time; run again once this one ends
+            st['again'] = True
+            return False
+        try:
+            st['proc'] = Gio.Subprocess.new(_auto_cmd(), Gio.SubprocessFlags.NONE)
+        except GLib.Error as e:
+            print('daemon:', e.message, flush=True)
+            return False
+        st['proc'].wait_async(None, finished)
+        return False
+
+    def finished(proc, res):
+        try:
+            proc.wait_finish(res)
+        except GLib.Error:
+            pass
+        st['proc'] = None
+        if st['again']:
+            st['again'] = False
+            schedule()
+
+    def schedule(delay=500):
+        # changes come in bursts (two keys, several file events): act once, right after the last
+        if st['timer']:
+            GLib.source_remove(st['timer'])
+        st['timer'] = GLib.timeout_add(delay, run_now)
+
+    def on_wall_settings(_s, key):
+        if key in ('picture-uri', 'picture-uri-dark') and st['flags'].get('wallpaper'):
+            rewatch()
+            if _wallpaper_applied():
+                schedule()
+
+    def on_file(_m, _f, _o, event):
+        if event in TRIGGER and st['flags'].get('wallpaper') and _wallpaper_applied():
+            schedule()
+
+    iface.connect('changed', on_style)
+    iface.get_string('color-scheme')  # GSettings only sends change signals for keys it has read
+    bg.connect('changed', on_wall_settings)
+    bg.get_string('picture-uri')
+    bg.get_string('picture-uri-dark')
+    os.makedirs(STATE, exist_ok=True)
+    fm = Gio.File.new_for_path(FLAGS).monitor_file(Gio.FileMonitorFlags.NONE, None)
+    fm.connect('changed', flags_changed)
+    cm = Gio.File.new_for_path(os.path.join(STATE, 'current.json')).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+    cm.connect('changed', applied_changed)
+    applied_changed()  # also after login, if Files is still from before the last change
+    flags_changed()
+    if st['flags'].get('sync'):
+        sync()
+    # after an update of this tool or of Ubuntu's Yaru: rebuild the applied theme once, quietly
+    GLib.timeout_add_seconds(8, lambda: (Gio.Subprocess.new([sys.executable, os.path.abspath(__file__), 'refresh'],
+                                                            Gio.SubprocessFlags.STDOUT_SILENCE), False)[1])
+    if st['flags'].get('wallpaper') and _wallpaper_applied():
+        schedule(4000)  # catch up on a change made while the service was off (nothing if the picture is the same)
+    print('daemon: running (sync %s, wallpaper %s)' % (bool(st['flags'].get('sync')), bool(st['flags'].get('wallpaper'))), flush=True)
+    GLib.MainLoop().run()
+
+
+# ---------- status and undo ----------
+def status():
+    yes, no = T('yes', 'نعم'), T('no', 'لا')
+    print('Repaint', TOOL_RELEASE)
+    print(T('Style:', 'الوضع:'), T('dark', 'داكن') if mode_now() == 'dark' else T('light', 'فاتح'))
+    print('gtk-theme:', gget('org.gnome.desktop.interface', 'gtk-theme'))
+    print('icon-theme:', gget('org.gnome.desktop.interface', 'icon-theme'))
+    print('user-theme:', gget(UT, 'name'))
+    cur = load_json(os.path.join(STATE, 'current.json'), {})
+    if cur:
+        print(T('Theme:', 'الثيم:'), cur.get('name'), T('· light style:', '· الوضع الفاتح:'), cur.get('light', {}).get('style', 'pure'))
+        try:
+            if load_json(SLOTS, {}).get('dark') != '%s-%s' % (DARK, theme_key(cur, 'dark')):
+                print(T('Note: Ubuntu updated its theme since the last apply, or the theme is from an older version: run "repaint refresh".',
+                        'تنبيه: Ubuntu حدّث ثيمه بعد آخر تطبيق، أو الثيم من إصدار سابق — شغّل "repaint refresh".'))
+        except Exception:
+            pass
+    flags = load_json(FLAGS, {})
+    print(T('Service:', 'الخدمة:'), run('systemctl', '--user', 'is-active', UNIT_NAME, quiet=True) or T('stopped', 'متوقفة'),
+          T('· sync:', '· المزامنة:'), yes if flags.get('sync') else no, T('· wallpaper:', '· الخلفية:'),
+          (yes if _wallpaper_applied() else T('yes (waits for «From your wallpaper»)', 'نعم (ينتظر تطبيق «من خلفيتك»)')) if flags.get('wallpaper') else no)
+
+def undo():
+    write(FLAGS, json.dumps({}))
+    ensure_daemon()
+    for name in LEGACY_UNITS:
+        _remove_unit(name)
+    run('systemctl', '--user', 'daemon-reload', quiet=True)
+    run('gsettings', 'reset', UT, 'name', quiet=True)
+    if os.path.exists(os.path.join(STATE, 'enabled-extension')):  # only if this tool was the one that turned it on
+        run('gnome-extensions', 'disable', UT_EXT, quiet=True)
+    run('gsettings', 'reset', 'org.gnome.desktop.interface', 'gtk-theme', quiet=True)
+    run('gsettings', 'reset', 'org.gnome.desktop.interface', 'icon-theme', quiet=True)
+    run('gsettings', 'reset', 'org.gnome.shell.extensions.dash-to-dock', 'custom-background-color', quiet=True)
+    run('gsettings', 'reset', 'org.gnome.shell.extensions.dash-to-dock', 'background-color', quiet=True)
+    uuid = gget('org.gnome.Ptyxis', 'default-profile-uuid')
+    if uuid:
+        run('gsettings', 'reset', 'org.gnome.Ptyxis.Profile:/org/gnome/Ptyxis/Profiles/%s/' % uuid, 'palette', quiet=True)
+    if os.path.exists(GT_BACKUP):
+        gnome_terminal_restore()
+    for folder, prefix in ((THEMES, DARK), (THEMES, LIGHT), (ICONS, ACCENT), (THEMES, '.Repaint-'), (ICONS, '.Repaint-')) + LEGACY_PREFIXES:
+        try:
+            for n in os.listdir(folder):
+                if n.startswith(prefix):
+                    shutil.rmtree(os.path.join(folder, n), ignore_errors=True)
+        except OSError:
+            pass
+    shutil.rmtree(CACHE, ignore_errors=True)
+    shutil.rmtree(STATE, ignore_errors=True)
+    for f in (NAME + '.palette', 'ubuntu-theme.palette'):
+        p = os.path.join(PALETTES, f)
+        if os.path.exists(p):
+            os.remove(p)
+    for ver in ('gtk-4.0', 'gtk-3.0'):
+        css = os.path.join(HOME, '.config', ver, 'gtk.css')
+        if os.path.exists(css):
+            os.remove(css)
+        if os.path.exists(css + '.bak'):
+            os.rename(css + '.bak', css)
+    print(T('Ubuntu\'s own look is back ✓ — log out and in, then pick any color dot in Settings › Appearance.',
+            'عاد Ubuntu الأصلي ✓ — سجّل خروجك ثم ادخل، ثم اختر أي دائرة لون في Appearance.'))
+
+
+def __doc_text__():
+    head = open(SELF, encoding='utf-8').read().split('import colorsys')[0]
+    return '\n'.join(line[2:] for line in head.split('\n#\n', 1)[1].splitlines() if line.startswith('# '))
+
+def main():
+    a = sys.argv[1:]
+    if os.path.isdir(OLD_STATE) and a[:1] not in (['daemon'], ['migrate']):
+        migrate()  # once, after updating from "Ubuntu Themes"
+        if a[:1] not in (['refresh'], ['apply'], ['undo']):  # rebuild the applied theme under the new names, in the background
+            subprocess.Popen([sys.executable, SELF, 'refresh'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+    if not a or a[0] in ('app', 'gui'):
+        app = os.path.join(APP_DIR, 'app.py')
+        if not os.path.isfile(app):
+            sys.exit(T('The app files are missing (%s). Install Repaint again.', 'ملفات التطبيق مفقودة (%s). أعد تثبيت Repaint.') % APP_DIR)
+        os.execv(sys.executable, [sys.executable, app] + a[1:])
+    if a[0] in ('-h', '--help', 'help'):
+        print(__doc_text__())
+        return
+    if a[0] in ('-v', '--version', 'version'):
+        print('Repaint', TOOL_RELEASE)
+        return
+    if a[0] == 'apply' and len(a) > 1:
+        apply(json.loads(a[1]), keep_apps='--keep-apps' in a[2:])
+    elif a[0] == 'sync':
+        sync()
+    elif a[0] == 'toggle':
+        toggle()
+    elif a[0] == 'status':
+        status()
+    elif a[0] == 'service' and len(a) > 1:
+        set_flag('sync', a[1] == 'on')
+    elif a[0] == 'wallpaper-service' and len(a) > 1:
+        set_flag('wallpaper', a[1] == 'on')
+    elif a[0] == 'wallpaper':
+        wallpaper(auto='--auto' in a[1:])
+    elif a[0] in ('daemon', 'watch-wallpaper'):
+        daemon()
+    elif a[0] == 'migrate':
+        migrate()
+    elif a[0] == 'doctor':
+        doctor()
+    elif a[0] == 'refresh':
+        refresh()
+    elif a[0] == 'stale':
+        print(json.dumps([list(x) for x in stale_apps()], ensure_ascii=False))
+    elif a[0] == 'restart-files':
+        print(restart_files(force='--force' in a[1:]))
+    elif a[0] == 'undo':
+        undo()
+    else:
+        sys.exit(T('Unknown command: %s (see: repaint --help)', 'أمر غير معروف: %s (انظر: repaint --help)') % a[0])
+
+
+if __name__ == '__main__':
+    main()

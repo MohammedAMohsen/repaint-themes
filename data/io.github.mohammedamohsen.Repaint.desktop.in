@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Repaint
+GenericName=Theme Changer
+GenericName[ar]=مغيّر الثيمات
+Comment=Color themes for Ubuntu, dark and light
+Comment[ar]=ثيمات ألوان لـ Ubuntu، داكنة وفاتحة
+Exec=@BINDIR@/repaint
+Icon=io.github.mohammedamohsen.Repaint
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+Keywords=theme;themes;color;colour;dark;light;accent;wallpaper;palette;gnome;yaru;terminal;ثيم;ثيمات;ألوان;خلفية;
+StartupNotify=true
+StartupWMClass=io.github.mohammedamohsen.Repaint

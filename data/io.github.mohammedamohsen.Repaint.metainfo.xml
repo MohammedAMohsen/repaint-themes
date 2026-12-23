@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 Mohammed Alaa Aldeen Mohsen -->
+<component type="desktop-application">
+  <id>io.github.mohammedamohsen.Repaint</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Repaint</name>
+  <summary>Color themes for Ubuntu, dark and light</summary>
+  <developer id="io.github.mohammedamohsen">
+    <name>Mohammed Alaa Aldeen Mohsen</name>
+  </developer>
+  <description>
+    <p>
+      Repaint recolors the whole Ubuntu desktop in one click: system menus, GTK3 and GTK4 apps,
+      folder icons, the dock and the terminal. It builds every theme on Ubuntu's own Yaru theme,
+      so everything keeps the look and polish of Ubuntu, only in new colors.
+    </p>
+    <ul>
+      <li>45 hand-tuned themes, each with a dark and a light version</li>
+      <li>A theme made from your wallpaper, updated when the picture changes</li>
+      <li>Make your own theme from three colors</li>
+      <li>Live preview on your real wallpaper, and side-by-side comparison</li>
+      <li>Follows the dark and light switch in Quick Settings</li>
+      <li>Readable by design: text contrast is checked for every theme</li>
+      <li>One click brings back Ubuntu's original look</li>
+      <li>Arabic and English interface</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.mohammedamohsen.Repaint.desktop</launchable>
+  <url type="homepage">https://github.com/MohammedAMohsen/repaint-themes</url>
+  <url type="bugtracker">https://github.com/MohammedAMohsen/repaint-themes/issues</url>
+  <url type="vcs-browser">https://github.com/MohammedAMohsen/repaint-themes</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Pick a theme and preview it on your own wallpaper</caption>
+      <image>https://raw.githubusercontent.com/MohammedAMohsen/repaint-themes/main/docs/screenshots/main.png</image>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>Settings</category>
+    <category>DesktopSettings</category>
+  </categories>
+  <keywords>
+    <keyword>theme</keyword>
+    <keyword>themes</keyword>
+    <keyword>color</keyword>
+    <keyword>dark</keyword>
+    <keyword>light</keyword>
+    <keyword>accent</keyword>
+    <keyword>wallpaper</keyword>
+    <keyword>yaru</keyword>
+  </keywords>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <releases>
+    <release version="1.0.0" date="2026-12-24">
+      <description>
+        <p>First public release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

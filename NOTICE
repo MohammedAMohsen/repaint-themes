@@ -1,0 +1,39 @@
+Repaint — color themes for Ubuntu
+Copyright (C) 2026 Mohammed Alaa Aldeen Mohsen
+https://github.com/MohammedAMohsen/repaint-themes
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. It is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License (LICENSE) for details.
+
+
+ADDITIONAL TERMS (section 7 of the GNU GPL version 3)
+
+These terms apply to this work and to every copy and modified version of it.
+
+1. Attribution — section 7(b).
+   Keep this notice, and keep the line "Repaint by Mohammed Alaa Aldeen Mohsen"
+   with a link to https://github.com/MohammedAMohsen/repaint-themes in the
+   app's About window and in the documentation of any copy or modified version.
+
+2. No misrepresentation — section 7(c).
+   Do not present a modified version as the original Repaint or as the work
+   of the original author. Mark modified versions clearly as modified, and
+   state what you changed and when.
+
+3. Name and icon — section 7(e).
+   This license grants no right to use the name "Repaint" or its icon for a
+   modified version you distribute. Give such a version its own name, icon
+   and application ID.
+
+Improvements are welcome: please send them to the original project as pull
+requests, so everyone gets them.
+
+
+Ubuntu and Yaru are used here only to describe what Repaint works with.
+Repaint is an independent project and is not affiliated with or endorsed by
+Canonical Ltd. Ubuntu is a registered trademark of Canonical Ltd. The names of
+the color palettes belong to their authors.
