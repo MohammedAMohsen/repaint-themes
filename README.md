@@ -7,14 +7,14 @@
 <p align="center"><b>Color themes for Ubuntu — dark and light, built on Yaru</b></p>
 
 <p align="center">
-  <a href="https://github.com/MohammedAMohsen/repaint-themes/releases/latest"><img src="https://img.shields.io/badge/release-v1.0.1-E95420" alt="Release v1.0.1"></a>
+  <a href="https://github.com/MohammedAMohsen/repaint-themes/releases/latest"><img src="docs/badges/release.svg" alt="Release v1.0.1"></a>
   <img src="https://img.shields.io/badge/Ubuntu-24.04%20%7C%2026.04%2B-E95420?logo=ubuntu&logoColor=white" alt="Ubuntu 24.04 and newer">
   <img src="https://img.shields.io/badge/Python-3-3776AB?logo=python&logoColor=white" alt="Python 3">
   <img src="https://img.shields.io/badge/GTK-4-4A86CF?logo=gtk&logoColor=white" alt="GTK 4">
   <img src="https://img.shields.io/badge/libadwaita-1.5%2B-3584E4?logo=gnome&logoColor=white" alt="libadwaita">
   <img src="https://img.shields.io/badge/Shell-Bash-4EAA25?logo=gnubash&logoColor=white" alt="Bash">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0 license"></a>
-  <a href="https://github.com/MohammedAMohsen/repaint-themes/stargazers"><img src="https://img.shields.io/badge/Star-on%20GitHub-181717?logo=github&logoColor=white" alt="Star on GitHub"></a>
+  <a href="https://github.com/MohammedAMohsen/repaint-themes/stargazers"><img src="docs/badges/star.svg" alt="Star on GitHub"></a>
 </p>
 
 <p align="center">
